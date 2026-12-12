@@ -716,6 +716,66 @@ function initChatPage() {
   try {
     if (!window.supabase || !window.supabase.createClient) throw new Error('Supabase SDK 未加载');
     supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    /* ============================================================
+       实时推送（Supabase Realtime Broadcast）
+       · 频道固定 zirui-chat-realtime，broadcast.self=false
+       · 发送：先 insert，拿到完整行后再 broadcast new-message
+       · 接收：按 id 去重（seenMsgIds）后走原来的渲染逻辑
+       · 断线重连（SUBSCRIBED）：补拉一次历史
+       · postgres_changes 保留作兜底（旧客户端只写库），同样按 id 去重
+       ============================================================ */
+    const RT_CHANNEL_NAME = 'zirui-chat-realtime';
+    const RT_EVENT = 'new-message';
+    const RT_SEEN_LIMIT = 1200;
+
+    const seenMsgIds = new Set();
+    let rtChannel = null;
+    let rtStatus = 'CLOSED';
+    let rtSubscribedOnce = false;
+
+    /** true = 这条消息之前处理过，应跳过 */
+    function isDuplicateMessage(id) {
+      if (!id) return true;
+      if (seenMsgIds.has(id)) return true;
+      seenMsgIds.add(id);
+      if (seenMsgIds.size > RT_SEEN_LIMIT) {
+        let removed = 0;
+        for (const old of seenMsgIds) {
+          seenMsgIds.delete(old);
+          if (++removed >= RT_SEEN_LIMIT / 2) break;
+        }
+      }
+      return false;
+    }
+
+    function seedSeenMessages(list) {
+      (list || []).forEach(function (m) { if (m && m.id) seenMsgIds.add(m.id); });
+    }
+
+    function waitForRealtime(timeoutMs) {
+      const deadline = Date.now() + (timeoutMs || 3000);
+      return new Promise(function (resolve) {
+        (function tick() {
+          if (rtStatus === 'SUBSCRIBED' || Date.now() > deadline) return resolve(rtStatus);
+          setTimeout(tick, 120);
+        })();
+      });
+    }
+
+    /** insert 成功后广播；失败不影响消息已入库（对方走兜底链路） */
+    async function broadcastNewMessage(row) {
+      if (!row || !row.id) return false;
+      if (!rtChannel || rtStatus !== 'SUBSCRIBED') await waitForRealtime(4000);
+      if (!rtChannel || rtStatus !== 'SUBSCRIBED') return false;
+      try {
+        const res = await rtChannel.send({ type: 'broadcast', event: RT_EVENT, payload: row });
+        return res === 'ok' || (res && res.status === 'ok');
+      } catch (e) {
+        logError('broadcast', e);
+        return false;
+      }
+    }
   } catch (e) {
     logError('supabase', e);
     const screen = $('#loadingScreen');
@@ -1078,6 +1138,7 @@ function initChatPage() {
 
       const { data, error } = await query;
       if (error) throw error;
+      seedSeenMessages(data);
 
       if (data && data.length) {
         await ensureProfiles(data.map(m => m.user_id));
@@ -1189,8 +1250,11 @@ function initChatPage() {
     try {
       const { data, error } = await supabase.from('messages').insert({
         channel_id: channelId, user_id: state.me.id, content: content,
-      }).select('id, user_id, content, created_at').single();
+      }).select('id, channel_id, user_id, content, created_at').single();
       if (error) throw error;
+
+      isDuplicateMessage(data.id);
+      await broadcastNewMessage(data);
 
       const list = cache.msgs(channelId).filter(m => m.id !== tempId);
       list.push(data);
@@ -1283,8 +1347,11 @@ function initChatPage() {
     try {
       const { data, error } = await supabase.from('messages').insert({
         channel_id: channelId, user_id: state.me.id, content: content,
-      }).select('id, user_id, content, created_at').single();
+      }).select('id, channel_id, user_id, content, created_at').single();
       if (error) throw error;
+
+      isDuplicateMessage(data.id);
+      await broadcastNewMessage(data);
 
       const list = cache.msgs(channelId).filter(m => m.id !== tempId);
       list.push(data);
@@ -1693,51 +1760,96 @@ function initChatPage() {
 
   /* ---------- 实时 + 轮询兜底 ---------- */
   function subscribeRealtime() {
-    try {
-      supabase.channel('chat-rt')
-        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, payload => {
-          const m = payload.new;
-          state.lastRealtimeAt = Date.now();
-          cache.addMsg(m.channel_id, m);
-          const conv = state.conversations.find(c => c.id === m.channel_id);
-          const mine = m.user_id === state.me.id;
+    if (rtChannel) return rtChannel;
 
-          ensureProfiles([m.user_id]).then(() => {
-            if (state.currentId === m.channel_id && state.currentType !== 'official') {
-              appendMessage(decorate([m])[0]);
-              markRead(m.channel_id);
-            } else if (conv) {
-              conv.unread = (conv.unread || 0) + 1;
-              const map = cache.lastMsg();
-              map[conv.id] = previewText(m.content, 50);
-              map[conv.id + '_who'] = mine ? (state.me.username || '我')
-                : ((cache.profiles()[m.user_id] || {}).nickname || '');
-              cache.setLastMsg(map);
-              renderConversations();
-            } else {
-              refreshFromServer();
-            }
-            if (!mine && state.currentId !== m.channel_id) {
-              beep();
-              desktopNotify('梓睿聊天 · ' + nicknameOf(m.user_id, state.me), previewText(m.content, 80));
-              // 微信实时推送（微信式：只给概要，点开进聊天）
-              const convName = (conv && (conv.name || conv.title))
-                || nicknameOf(m.user_id, state.me) || '聊天';
-              wxPushNotify('梓睿聊天 · ' + convName,
-                nicknameOf(m.user_id, state.me) + '：' + previewText(m.content, 100),
-                m.channel_id);
-            }
-          });
-        })
-        .subscribe(status => {
-          state.realtimeState = status;
-          if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-            logError('realtime', status);
-          }
+    try {
+      rtChannel = supabase.channel(RT_CHANNEL_NAME, {
+        config: { broadcast: { self: false } },
+      });
+
+      // 主链路：Broadcast
+      rtChannel.on('broadcast', { event: RT_EVENT }, function (ctx) {
+        handleIncomingMessage(ctx && ctx.payload ? ctx.payload : null, 'broadcast');
+      });
+
+      // 兜底链路：数据库变更（旧客户端只写库 / 断线期间补偿）
+      rtChannel.on('postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages' },
+        function (payload) {
+          handleIncomingMessage(payload && payload.new ? payload.new : null, 'db');
         });
-    } catch (e) { logError('subscribeRealtime', e); }
+
+      rtChannel.subscribe(async function (status) {
+        state.realtimeState = status;
+        rtStatus = status;
+        if (status === 'SUBSCRIBED') {
+          const first = !rtSubscribedOnce;
+          rtSubscribedOnce = true;
+          await resyncAfterRealtime(first ? 'connected' : 'reconnected');
+        }
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          logError('realtime', status);
+        }
+      });
+
+      return rtChannel;
+    } catch (e) { logError('subscribeRealtime', e); return null; }
   }
 
+  /** 连上/重连后补齐历史 */
+  async function resyncAfterRealtime(reason) {
+    try {
+      if (state.currentId && state.currentType !== 'official') {
+        await loadMessages(state.currentId, false);
+      }
+      await refreshFromServer();
+      if (reason === 'reconnected' && typeof toast === 'function') {
+        console.info('实时通道已重连，已补齐离线消息');
+      }
+    } catch (e) { logError('resyncAfterRealtime', e); }
+  }
+
+  /** 统一收消息入口：去重 → 缓存 → 原有渲染/通知/微信推送 */
+  function handleIncomingMessage(m, source) {
+    if (!m || !m.id) return;
+    if (isDuplicateMessage(m.id)) return;
+
+    try {
+      state.lastRealtimeAt = Date.now();
+      cache.addMsg(m.channel_id, m);
+      const conv = state.conversations.find(function (c) { return c.id === m.channel_id; });
+      const mine = m.user_id === state.me.id;
+
+      ensureProfiles([m.user_id]).then(function () {
+        if (state.currentId === m.channel_id && state.currentType !== 'official') {
+          appendMessage(decorate([m])[0]);
+          markRead(m.channel_id);
+        } else if (conv) {
+          conv.unread = (conv.unread || 0) + 1;
+          const map = cache.lastMsg();
+          map[conv.id] = previewText(m.content, 50);
+          map[conv.id + '_who'] = mine ? (state.me.username || '我')
+            : ((cache.profiles()[m.user_id] || {}).nickname || '');
+          cache.setLastMsg(map);
+          renderConversations();
+        } else {
+          refreshFromServer();
+        }
+
+        if (!mine && state.currentId !== m.channel_id) {
+          beep();
+          desktopNotify('梓睿聊天 · ' + nicknameOf(m.user_id, state.me), previewText(m.content, 80));
+          const convName = (conv && (conv.name || conv.title))
+            || nicknameOf(m.user_id, state.me) || '聊天';
+          wxPushNotify('梓睿聊天 · ' + convName,
+            nicknameOf(m.user_id, state.me) + '：' + previewText(m.content, 100),
+            m.channel_id);
+        }
+      });
+    } catch (e) {
+      logError('handleIncomingMessage(' + source + ')', e);
+    }
+  }
   function startPolling() {
     state.pollTimer = setInterval(() => {
       if (state.realtimeState === 'SUBSCRIBED' && Date.now() - state.lastRealtimeAt < 60000) return;
