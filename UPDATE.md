@@ -62,3 +62,15 @@
 - 账号需要先在微信里打开「梓睿」公众号完成绑定；没绑定时点「发送测试」会直接提示原因。
 - 推送由 `https://wx.ziruicloud.de5.net/api/wx/push` 转发，`appsecret` 只存在 Worker，客户端拿不到。
 - 完整协议见仓库根目录 `docs/WECHAT_PUSH.md`（本地：`chatflow/docs/WECHAT_PUSH.md`）。
+
+---
+
+## 追加：实时接收改为 Supabase Realtime **Broadcast**
+
+- 频道固定 `zirui-chat-realtime`，`config.broadcast.self = false`（自己不收自己的）。
+- 发送：先 `insert` 到 `messages`，拿到完整行（含 `id` / `created_at` / `channel_id`）后再
+  `channel.send({ type:'broadcast', event:'new-message', payload: 行数据 })`。
+- 接收：用 `Set` 按 `id` 去重，再交给原有渲染/通知逻辑，重复投递不会重复渲染。
+- 断线：`subscribe` 回调里 `status === 'SUBSCRIBED'`（含重连）时补拉一次历史，断网期间的消息不会丢。
+- 数据库持久化完全保留；`postgres_changes` 仍作为兜底订阅（老客户端不广播时靠它），两条链路共用同一个去重入口。
+- 自检：`node tests/realtime-check.mjs`（32 项约束断言）、`node tests/broadcast-live.mjs`（真实环境双客户端收发验证）。
