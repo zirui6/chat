@@ -107,10 +107,12 @@ function closeSheet() {
   if (mask) mask.classList.remove('show');
   const panel = $('#emojiPanel');
   if (panel) panel.classList.remove('show');
+  const attach = $('#attachSheet');
+  if (attach) attach.classList.remove('show');
   sheetClose = null;
 }
 document.addEventListener('click', e => {
-  if (e.target.id === 'mask') closeSheet();
+  if (e.target.id === 'mask') { closeSheet(); closeImageViewer(); }
 });
 
 /* 表情面板 */
@@ -132,9 +134,59 @@ function openEmoji(onPick) {
       closeSheet();
     });
   }
+  const attach = $('#attachSheet');
+  if (attach) attach.classList.remove('show');
   panel.classList.add('show');
   const mask = $('#mask');
   if (mask) mask.classList.add('show');
+}
+
+/* ============================ 附件入口 / 图片预览 ============================ */
+
+/* 「＋」底部面板：图片 / 文件 / 拍照（按钮在 bindEvents 里绑定） */
+function openAttachPanel() {
+  const sheet = $('#attachSheet');
+  const mask = $('#mask');
+  if (!sheet || !mask) return;
+  // 同一时间只留一个底部面板，避免叠在一起
+  const emoji = $('#emojiPanel');
+  if (emoji) emoji.classList.remove('show');
+  const action = $('#actionSheet');
+  if (action) action.classList.remove('show');
+  sheet.classList.add('show');
+  mask.classList.add('show');
+}
+function closeAttachPanel() {
+  const sheet = $('#attachSheet');
+  if (sheet) sheet.classList.remove('show');
+  const mask = $('#mask');
+  if (mask) {
+    const other = $('#actionSheet');
+    const emoji = $('#emojiPanel');
+    const open = (other && other.classList.contains('show')) || (emoji && emoji.classList.contains('show'));
+    if (!open) mask.classList.remove('show');
+  }
+}
+
+/* 图片全屏预览：黑色遮罩 + 关闭按钮 + 「保存原图」 */
+function openImageViewer(url, name) {
+  const box = $('#imgViewer');
+  if (!box || !url) return;
+  const img = $('#imgViewerImg');
+  if (img) img.src = url;
+  const save = $('#imgViewerSave');
+  if (save) {
+    save.href = url;
+    save.download = name || 'image';
+  }
+  box.classList.add('show');
+}
+function closeImageViewer() {
+  const box = $('#imgViewer');
+  if (!box || !box.classList.contains('show')) return;
+  box.classList.remove('show');
+  const img = $('#imgViewerImg');
+  if (img) img.removeAttribute('src');
 }
 
 /* ============================ 本机设置 ============================ */
@@ -142,6 +194,8 @@ const DEFAULT_SETTINGS = {
   theme: 'light', fontSize: 'normal', bubbleDensity: 'standard',
   showPreview: true, showBadge: true, notifySound: true,
   notifyDesktop: false, dnd: false, autoDownloadImage: true,
+  // 微信实时推送（经 wx.ziruicloud.de5.net 转发，密钥可留空）
+  wxPush: false, wxPushKey: '',
 };
 let settings = {};
 try {
@@ -282,6 +336,13 @@ function flatten(text, max) {
   return s.length > max ? s.slice(0, max) + '…' : s;
 }
 
+/* 附件消息在列表 / 通知里的文案：[[ZFILE]] → [图片] xxx / [文件] xxx
+   普通文本原样返回，与电脑版 ZDrive.preview 行为一致 */
+function previewText(content, max) {
+  const text = (window.ZDrive && window.ZDrive.preview) ? window.ZDrive.preview(content) : content;
+  return flatten(text, max || 50);
+}
+
 function nicknameOf(userId, me) {
   if (!userId) return '';
   if (me && userId === me.id) return me.username || '我';
@@ -372,6 +433,99 @@ function desktopNotify(title, body) {
   } catch (e) { logError('notify', e); }
 }
 
+/* ============================ 微信实时推送 ============================
+   浏览器不能直接调 api.weixin.qq.com（无 CORS），统一走
+   wx.ziruicloud.de5.net 的 /api/wx/push，appsecret 只留在服务端 Worker。
+   与电脑版 chat/chat.js 的接口完全一致；失败只写 console，不打扰用户。 */
+const WX_PUSH_BASE = 'https://wx.ziruicloud.de5.net';
+let wxPushUserId = '';       // 当前登录用户 id（initChatPage 里赋值，避免依赖页面内 state）
+let wxPushBusy = false;      // 并发保护：同一时刻只允许一条请求在飞
+let wxPushLastAt = 0;        // 节流时间戳（4 秒内最多一条）
+
+/** 是否允许推送：开关打开、未开免打扰、且已登录拿到 userId */
+function wxPushEnabled() {
+  return !!settings.wxPush && !settings.dnd && !!wxPushUserId;
+}
+
+/** 深链：点开微信消息直接进入对应会话（手机版支持 chat.html?channel=xxx） */
+function wxPushUrl(channelId) {
+  try {
+    const u = new URL(location.href);
+    u.search = '';
+    u.hash = '';
+    if (channelId) u.searchParams.set('channel', channelId);
+    return u.toString();
+  } catch (e) {
+    return 'https://zirui6.github.io/chat/chat.html';
+  }
+}
+
+/** 底层发送：path 为 '/api/wx/push' 或 '/api/wx/push/test'，返回 {ok, data} */
+async function wxPushSend(path, title, content, channelId) {
+  if (!wxPushUserId) return { ok: false, data: { error: 'no_user', message: '未登录' } };
+  const headers = { 'content-type': 'application/json' };
+  if (settings.wxPushKey) headers['x-push-key'] = settings.wxPushKey;
+  const res = await fetch(WX_PUSH_BASE + path, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ userId: wxPushUserId, title, content, url: wxPushUrl(channelId) }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: !!(data && data.ok), data: data || {} };
+}
+
+/**
+ * 实时消息推送（只由实时回调调用）
+ * 节流 4 秒、并发只发一条；失败仅 console.warn，绝不 toast、不阻塞渲染。
+ */
+async function wxPushNotify(title, content, channelId) {
+  if (!wxPushEnabled()) return false;
+  const now = Date.now();
+  if (now - wxPushLastAt < 4000) return false;
+  if (wxPushBusy) return false;
+  wxPushBusy = true;
+  wxPushLastAt = now;
+  try {
+    const r = await wxPushSend('/api/wx/push', title, content, channelId);
+    if (!r.ok) console.warn('微信推送失败:', (r.data && (r.data.message || r.data.error)) || 'unknown');
+    return r.ok;
+  } catch (e) {
+    console.warn('微信推送异常:', e && e.message);
+    return false;
+  } finally {
+    wxPushBusy = false;
+  }
+}
+
+/** 设置页「发送测试」：直接打 /api/wx/push/test，失败把服务端 message 显出来 */
+async function wxPushTest() {
+  const hint = $('#wxPushHint');
+  const cell = $('[data-act="wxPushTest"]');
+  if (hint) hint.textContent = '正在发送测试消息…';
+  let ok = false;
+  let message = '';
+  try {
+    const r = await wxPushSend('/api/wx/push/test', '梓睿聊天 · 推送测试', '收到这条消息说明微信实时推送已经可用。');
+    ok = r.ok;
+    message = (r.data && r.data.message) || (r.data && r.data.error) || '';
+  } catch (e) {
+    message = '无法连接推送服务';
+    console.warn('微信推送测试异常:', e && e.message);
+  } finally {
+    if (cell) cell.classList.remove('busy');
+  }
+  if (ok) {
+    const text = '测试消息已发送，请到微信「梓睿」公众号查看';
+    if (hint) hint.textContent = text;
+    toast(text);
+  } else {
+    const text = '发送失败：' + (message || '请确认公众号已绑定当前账号');
+    if (hint) hint.textContent = text;
+    toast(text);
+  }
+  return ok;
+}
+
 /* ============================ 底部标签栏（两个页面共用） ============================ */
 const TAB_TITLES = { chats: '微信', contacts: '通讯录', discover: '发现', me: '我' };
 function bindTabbar(onSwitch) {
@@ -438,6 +592,124 @@ function previewOf(conv, me) {
   return conv.type === 'public' ? '公共频道' : conv.type === 'private' ? '私聊' : '群聊';
 }
 
+/* ============================ 附件渲染（梓睿云盘） ============================ */
+
+/* 附件消息信封 → 气泡 HTML；普通文本返回 null，由调用方按原样渲染
+   协议见 docs/ATTACHMENT_SPEC.md：[[ZFILE]]{k,d,n,s,m,c,w,h} */
+function attachmentHtml(m) {
+  if (!window.ZDrive || !m || !m.content) return null;
+  const f = ZDrive.unpack(m.content);
+  if (!f) return null;
+  const k = esc(f.k || '');
+  const n = esc(f.n || '');
+  const d = f.d || 1;
+  const size = ZDrive.formatBytes(f.s);
+
+  if (f.c === 'image') {
+    return '<div class="msg-bubble zfile">' +
+      '<img class="zfile-img loading" alt="' + n + '" data-d="' + d + '" data-k="' + k + '" data-n="' + n + '">' +
+      '</div>';
+  }
+  if (f.c === 'audio') {
+    return '<div class="msg-bubble zfile zmedia" data-d="' + d + '" data-k="' + k + '" data-n="' + n + '" data-kind="audio">' +
+      '<audio class="zfile-audio" controls preload="none" data-d="' + d + '" data-k="' + k + '"></audio>' +
+      '<span class="zf-tip">点击加载语音 · ' + size + '</span>' +
+      '</div>';
+  }
+  if (f.c === 'video') {
+    return '<div class="msg-bubble zfile zmedia" data-d="' + d + '" data-k="' + k + '" data-n="' + n + '" data-kind="video">' +
+      '<video class="zfile-video" controls preload="none" playsinline webkit-playsinline data-d="' + d + '" data-k="' + k + '"></video>' +
+      '<span class="zf-tip">点击加载视频 · ' + size + '</span>' +
+      '</div>';
+  }
+  const ext = ZDrive.extOf(f.n);
+  return '<div class="msg-bubble zfile">' +
+    '<button class="zfile-card" type="button" data-d="' + d + '" data-k="' + k + '"' +
+      ' data-n="' + n + '" data-m="' + esc(f.m || '') + '">' +
+      '<span class="zf-ico">' + ZDrive.fileIcon(ext) + '</span>' +
+      '<span class="zf-main">' +
+        '<span class="zf-name">' + n + '</span>' +
+        '<span class="zf-meta">' + size + (ext ? ' · ' + ext.toUpperCase() : '') + '</span>' +
+      '</span>' +
+      '<span class="zf-dl">打开</span>' +
+    '</button>' +
+    '</div>';
+}
+
+/* 图片：渲染后补上鉴权后的 blob 地址
+   语音 / 视频不在这里加载（preload=none，点击时再取，避免一进会话就拉整段视频） */
+function hydrateMedia(root) {
+  if (!window.ZDrive || !root) return;
+  const imgs = root.querySelectorAll('img.zfile-img[data-k]');
+  Array.prototype.forEach.call(imgs, el => {
+    if (el.dataset.hydrating === '1' || el.getAttribute('src')) return;
+    el.dataset.hydrating = '1';
+    ZDrive.objectUrl(Number(el.dataset.d) || 1, el.dataset.k)
+      .then(u => {
+        el.src = u;
+        el.classList.remove('loading');
+      })
+      .catch(err => {
+        el.classList.remove('loading');
+        el.dataset.hydrating = '0';
+        el.alt = '图片加载失败，点击重试';
+        logError('hydrateImage', err);
+      });
+  });
+}
+
+/* 语音 / 视频懒加载：点击气泡时才下载并播放 */
+function loadLazyMedia(box) {
+  if (!window.ZDrive || !box) return;
+  if (box.dataset.loaded === '1' || box.dataset.loading === '1') return;
+  const media = box.querySelector('audio[data-k],video[data-k]');
+  if (!media) return;
+  const tip = box.querySelector('.zf-tip');
+  box.dataset.loading = '1';
+  if (tip) tip.textContent = '加载中…';
+  ZDrive.objectUrl(Number(box.dataset.d) || 1, box.dataset.k)
+    .then(u => {
+      media.src = u;
+      box.dataset.loaded = '1';
+      delete box.dataset.loading;
+      if (tip) tip.textContent = '';
+      const p = media.play && media.play();
+      if (p && p.catch) p.catch(() => {});
+    })
+    .catch(err => {
+      delete box.dataset.loading;
+      if (tip) tip.textContent = '加载失败，点击重试';
+      logError('loadLazyMedia', err);
+    });
+}
+
+/* 图片像素（写入信封的 w/h，仅图片有值） */
+function imageSize(file) {
+  return new Promise(resolve => {
+    if (!/^image\//.test((file && file.type) || '')) { resolve({ w: 0, h: 0 }); return; }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve({ w: img.naturalWidth, h: img.naturalHeight }); };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve({ w: 0, h: 0 }); };
+    img.src = url;
+  });
+}
+
+/* 底部上传浮层：文件名 + 百分比进度条 */
+function showUploadBar(text, ratio) {
+  const bar = $('#uploadBar');
+  if (!bar) return;
+  const label = $('#uploadText');
+  if (label) label.textContent = text;
+  const fill = $('#uploadFill');
+  if (fill) fill.style.width = Math.round(Math.max(0, Math.min(1, ratio || 0)) * 100) + '%';
+  bar.classList.add('show');
+}
+function hideUploadBar() {
+  const bar = $('#uploadBar');
+  if (bar) bar.classList.remove('show');
+}
+
 /* ============================ 页面：聊天 ============================ */
 function initChatPage() {
   let supabase;
@@ -456,6 +728,8 @@ function initChatPage() {
 
   const me = loadUser();
   if (!me || !me.id) { location.replace(LOGIN_URL); return; }
+  /* 微信实时推送要用到 userId（模块级，见 wxPushSend） */
+  wxPushUserId = me.id;
 
   const state = {
     me: me,
@@ -519,6 +793,7 @@ function initChatPage() {
     if (el.settingsView) el.settingsView.classList.add('open');
     pushOverlay('settings');
     renderSettingsAccount();
+    renderDriveSettings();
     updateCacheInfo();
     loadDevices();
   }
@@ -720,12 +995,15 @@ function initChatPage() {
 
   function messageHtml(m) {
     const initial = esc((m.nick || '?').charAt(0).toUpperCase());
+    // 附件消息走云盘气泡分支；普通文本保持原来的气泡
+    const attach = attachmentHtml(m);
+    const inner = attach || ('<div class="msg-bubble">' + esc(m.content) + '</div>');
     return '' +
-      '<div class="msg' + (m.self ? ' self' : '') + '">' +
+      '<div class="msg' + (m.self ? ' self' : '') + (m.pending ? ' pending' : '') + '">' +
         '<div class="msg-avatar">' + initial + '</div>' +
         '<div class="msg-body">' +
           '<div class="msg-name">' + esc(m.nick) + '</div>' +
-          '<div class="msg-bubble">' + esc(m.content) + '</div>' +
+          inner +
         '</div>' +
       '</div>';
   }
@@ -748,6 +1026,7 @@ function initChatPage() {
       html += messageHtml(m);
     });
     el.messages.innerHTML = html;
+    hydrateMedia(el.messages);
     scrollToEnd();
   }
 
@@ -756,6 +1035,7 @@ function initChatPage() {
     const empty = el.messages.querySelector('.empty-state, .empty-tip');
     if (empty) el.messages.innerHTML = '';
     el.messages.insertAdjacentHTML('beforeend', messageHtml(m));
+    hydrateMedia(el.messages);
     scrollToEnd();
   }
 
@@ -823,7 +1103,8 @@ function initChatPage() {
   function rememberLast(channelId, msg) {
     if (!msg) return;
     const map = cache.lastMsg();
-    map[channelId] = flatten(msg.content, 50);
+    // 附件消息在这里转成 [图片] xxx / [文件] xxx，会话列表与通知都读这个值
+    map[channelId] = previewText(msg.content, 50);
     map[channelId + '_who'] = (msg.user_id === state.me.id)
       ? (state.me.username || '我')
       : ((cache.profiles()[msg.user_id] || {}).nickname || '');
@@ -918,7 +1199,7 @@ function initChatPage() {
       const conv = state.conversations.find(c => c.id === channelId);
       if (conv) {
         conv.last_time = data.created_at;
-        conv.last_msg = flatten(content, 50);
+        conv.last_msg = previewText(content, 50);
         const map = cache.lastMsg();
         map[channelId] = conv.last_msg;
         map[channelId + '_who'] = state.me.username || '我';
@@ -941,6 +1222,180 @@ function initChatPage() {
     if (!el.input) return;
     el.input.style.height = 'auto';
     el.input.style.height = Math.min(el.input.scrollHeight, 110) + 'px';
+  }
+
+  /* ---------- 附件发送（梓睿云盘 · 写入 API） ----------
+     与电脑版 chat/chat.js 的 uploadAndSend / insertAttachmentMessage 一致：
+     上传 → 拿后端 key → 聊天表写 [[ZFILE]]{...} → 对方按 key 回读 */
+  async function uploadAndSend(files) {
+    if (!window.ZDrive) { toast('文件服务未加载'); return; }
+    if (!state.currentId) { toast('请先选择一个会话'); return; }
+    if (state.currentType === 'official') { toast('官方通知频道不能发送消息'); return; }
+    if (!ZDrive.isConfigured()) {
+      toast('请先在「设置 → 文件服务」填写云盘账号');
+      openSettingsView();
+      return;
+    }
+
+    const list = Array.prototype.slice.call(files || []).filter(Boolean);
+    if (!list.length) return;
+    // 上传期间用户可能切走会话，锁定当时的目标会话，消息不能串到别的会话
+    const channelId = state.currentId;
+
+    // 多文件串行上传，避免打满手机上行带宽
+    for (let i = 0; i < list.length; i++) {
+      const file = list[i];
+      const name = file.name || '文件';
+      const label = (list.length > 1 ? '(' + (i + 1) + '/' + list.length + ') ' : '') + name;
+      showUploadBar('正在上传 ' + label, 0);
+      try {
+        const dim = await imageSize(file);
+        const meta = await ZDrive.upload(file, {
+          onProgress: p => showUploadBar('正在上传 ' + label + ' ' + Math.round(p * 100) + '%', p),
+        });
+        meta.w = dim.w;
+        meta.h = dim.h;
+        const content = ZDrive.pack(meta);
+        showUploadBar('正在发送 ' + label, 1);
+        await insertAttachmentMessage(content, meta, channelId);
+      } catch (err) {
+        logError('uploadAndSend', err);
+        toast('上传失败：' + (err && err.message ? err.message : err));
+      } finally {
+        hideUploadBar();
+      }
+    }
+  }
+
+  async function insertAttachmentMessage(content, meta, channelId) {
+    channelId = channelId || state.currentId;
+    if (!channelId) return;
+    const tempId = 'temp_' + Date.now() + '_' + Math.random().toString(16).slice(2, 6);
+    const temp = {
+      id: tempId, channel_id: channelId, user_id: state.me.id,
+      content: content, created_at: new Date().toISOString(),
+    };
+    // 先乐观插入（半透明「发送中」），成功后再用真实行替换
+    cache.addMsg(channelId, temp);
+    if (state.currentId === channelId) appendMessage(Object.assign(decorate([temp])[0], { pending: true }));
+    rememberLast(channelId, temp);
+
+    try {
+      const { data, error } = await supabase.from('messages').insert({
+        channel_id: channelId, user_id: state.me.id, content: content,
+      }).select('id, user_id, content, created_at').single();
+      if (error) throw error;
+
+      const list = cache.msgs(channelId).filter(m => m.id !== tempId);
+      list.push(data);
+      cache.setMsgs(channelId, list);
+
+      const conv = state.conversations.find(c => c.id === channelId);
+      if (conv) {
+        conv.last_time = data.created_at;
+        conv.last_msg = previewText(content, 50);
+        const map = cache.lastMsg();
+        map[channelId] = conv.last_msg;
+        map[channelId + '_who'] = state.me.username || '我';
+        cache.setLastMsg(map);
+      }
+      renderConversations();
+      if (state.currentId === channelId) renderMessages(decorate(cache.msgs(channelId)));
+    } catch (e) {
+      logError('insertAttachmentMessage', e);
+      toast('发送失败：' + (e.message || e));
+      const list = cache.msgs(channelId).filter(m => m.id !== tempId);
+      cache.setMsgs(channelId, list);
+      if (state.currentId === channelId) renderMessages(decorate(list));
+    }
+  }
+
+  /* ---------- 附件打开 / 下载 ---------- */
+  async function openAttachment(drive, key, name, mime) {
+    if (!window.ZDrive) { toast('文件服务未加载'); return; }
+    const ext = ZDrive.extOf(name);
+    // PDF / 图片 / 文本在新标签里预览，其它类型按原始文件名下载
+    const inlineOk = /^image\//.test(mime || '') || /^audio\//.test(mime || '')
+      || /^video\//.test(mime || '')
+      || ['pdf', 'txt', 'md', 'json', 'csv', 'log'].indexOf(ext) >= 0;
+    try {
+      toast('正在打开 ' + name + ' …');
+      const url = await ZDrive.objectUrl(drive, key);
+      if (inlineOk) {
+        const w = window.open(url, '_blank');
+        if (!w) ZDrive.saveAs(drive, key, name);
+      } else {
+        ZDrive.saveAs(drive, key, name);
+      }
+    } catch (err) {
+      logError('openAttachment', err);
+      toast('打开失败：' + (err.message || err));
+    }
+  }
+
+  /* ---------- 文件服务设置 ---------- */
+  function renderDriveSettings() {
+    if (!window.ZDrive) return;
+    const cfg = ZDrive.getConfig();
+    const u = $('#drvUser');
+    const p = $('#drvPass');
+    // 只在输入框为空时回填，避免把用户正在输入的内容覆盖掉
+    if (u && !u.value) u.value = cfg.u;
+    if (p && !p.value) p.value = cfg.p;
+    const st = $('#drvState');
+    if (st) {
+      st.textContent = cfg.u ? '已配置 · ' + cfg.u : '未配置';
+      st.style.color = cfg.u ? 'var(--brand)' : 'var(--text-3)';
+    }
+  }
+
+  async function saveDriveConfig() {
+    if (!window.ZDrive) { toast('文件服务未加载'); return; }
+    const uInput = $('#drvUser');
+    const pInput = $('#drvPass');
+    const username = ((uInput && uInput.value) || '').trim();
+    const password = (pInput && pInput.value) || '';
+    if (!username || !password) { toast('请填写云盘账号和密码'); return; }
+
+    const btn = $('#btnDriveSave');
+    const hint = $('#drvHint');
+    if (btn) { btn.disabled = true; btn.textContent = '测试中'; }
+    if (hint) hint.textContent = '正在测试…';
+
+    ZDrive.setConfig(username, password);
+    try {
+      const info = await ZDrive.ping();
+      const exp = (info && info.token && info.token.expires_at) || '';
+      if (hint) {
+        hint.textContent = '连接正常' + (exp ? '，令牌有效期至 ' + new Date(exp).toLocaleString() : '');
+      }
+      toast('文件服务已就绪');
+    } catch (err) {
+      logError('saveDriveConfig', err);
+      if (hint) hint.textContent = '测试失败：' + (err.message || err);
+      toast('测试失败：' + (err.message || err));
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '保存并测试'; }
+    }
+    renderDriveSettings();
+  }
+
+  function clearDriveConfig() {
+    if (!window.ZDrive) return;
+    openSheet('清除本机保存的云盘账号？', [{
+      label: '清除', danger: true,
+      run: () => {
+        ZDrive.setConfig('', '');
+        const u = $('#drvUser');
+        const p = $('#drvPass');
+        if (u) u.value = '';
+        if (p) p.value = '';
+        const hint = $('#drvHint');
+        if (hint) hint.textContent = '已清除，重新填写后点「保存并测试」';
+        renderDriveSettings();
+        toast('已清除本机云盘配置');
+      },
+    }]);
   }
 
   /* ---------- 已读 ---------- */
@@ -1193,7 +1648,7 @@ function initChatPage() {
           const who = (last.user_id === state.me.id)
             ? (state.me.username || '我')
             : ((cache.profiles()[last.user_id] || {}).nickname || '');
-          lastMap[conv.id] = flatten(last.content, 50);
+          lastMap[conv.id] = previewText(last.content, 50);
           lastMap[conv.id + '_who'] = who;
           const since = cache.readAt(conv.id);
           conv.unread = since ? mine.filter(m => new Date(m.created_at) > new Date(since)).length : 0;
@@ -1254,7 +1709,7 @@ function initChatPage() {
             } else if (conv) {
               conv.unread = (conv.unread || 0) + 1;
               const map = cache.lastMsg();
-              map[conv.id] = flatten(m.content, 50);
+              map[conv.id] = previewText(m.content, 50);
               map[conv.id + '_who'] = mine ? (state.me.username || '我')
                 : ((cache.profiles()[m.user_id] || {}).nickname || '');
               cache.setLastMsg(map);
@@ -1264,7 +1719,13 @@ function initChatPage() {
             }
             if (!mine && state.currentId !== m.channel_id) {
               beep();
-              desktopNotify('梓睿聊天 · ' + nicknameOf(m.user_id, state.me), flatten(m.content, 80));
+              desktopNotify('梓睿聊天 · ' + nicknameOf(m.user_id, state.me), previewText(m.content, 80));
+              // 微信实时推送（微信式：只给概要，点开进聊天）
+              const convName = (conv && (conv.name || conv.title))
+                || nicknameOf(m.user_id, state.me) || '聊天';
+              wxPushNotify('梓睿聊天 · ' + convName,
+                nicknameOf(m.user_id, state.me) + '：' + previewText(m.content, 100),
+                m.channel_id);
             }
           });
         })
@@ -1299,6 +1760,18 @@ function initChatPage() {
     if (role) role.textContent = state.me.role || 'user';
     const nick = $('#stNickname');
     if (nick) nick.value = state.me.username || '';
+    // 「我」标签个人卡片（原首页的展示并入这里）
+    const pName = state.me.username || (state.me.email ? state.me.email.split('@')[0] : '用户');
+    const meAvatar = $('#meAvatar');
+    if (meAvatar) meAvatar.textContent = (pName || '?').charAt(0).toUpperCase();
+    const meName = $('#meName');
+    if (meName) meName.textContent = pName;
+    const meId = $('#meId');
+    if (meId) meId.textContent = state.me.id;
+    const setHint = $('#cellSettingsHint');
+    if (setHint) setHint.textContent = '账号、外观、通知';
+    const ver = $('#cellVersion');
+    if (ver) ver.textContent = 'v1.0.0';
     syncSettingsUI();
   }
 
@@ -1318,6 +1791,9 @@ function initChatPage() {
     sw('#swDesktop', settings.notifyDesktop);
     sw('#swDnd', settings.dnd);
     sw('#swAutoImg', settings.autoDownloadImage);
+    sw('#swWxPush', settings.wxPush);
+    const wxKey = $('#wxPushKey');
+    if (wxKey && document.activeElement !== wxKey) wxKey.value = settings.wxPushKey || '';
   }
 
   function setSetting(key, value) {
@@ -1696,6 +2172,79 @@ function initChatPage() {
       });
     }
 
+    /* ---------- 附件：＋ 面板 / 文件选择 / 上传 ---------- */
+    const btnPlus = $('#btnPlus');
+    if (btnPlus) {
+      btnPlus.addEventListener('click', () => {
+        if (!state.currentId) { toast('请先选择一个会话'); return; }
+        if (state.currentType === 'official') { toast('官方通知频道不能发送消息'); return; }
+        // 先收起软键盘，避免面板被键盘顶到屏幕上方
+        if (el.input) el.input.blur();
+        openAttachPanel();
+      });
+    }
+
+    const attachSheet = $('#attachSheet');
+    if (attachSheet) {
+      attachSheet.addEventListener('click', e => {
+        const pick = e.target.closest('[data-pick]');
+        if (pick) {
+          const kind = pick.dataset.pick;
+          closeAttachPanel();
+          // 图片 → 相册多选；文件 → 任意文件多选；拍照 → 直接调相机
+          const input = $(kind === 'image' ? '#pickImage' : kind === 'file' ? '#pickFile' : '#pickCamera');
+          if (input) input.click();
+          return;
+        }
+        if (e.target.closest('#attachCancel')) closeAttachPanel();
+      });
+    }
+
+    ['#pickImage', '#pickFile', '#pickCamera'].forEach(sel => {
+      const input = $(sel);
+      if (!input) return;
+      input.addEventListener('change', async () => {
+        const files = Array.prototype.slice.call(input.files || []);
+        input.value = '';
+        if (files.length) await uploadAndSend(files);
+      });
+    });
+
+    /* 消息区点击：图片全屏预览 / 语音视频懒加载 / 文件卡片打开 */
+    if (el.messages) {
+      el.messages.addEventListener('click', async e => {
+        const img = e.target.closest('img.zfile-img');
+        if (img) {
+          const src = img.getAttribute('src');
+          if (!src) { hydrateMedia(el.messages); return; }
+          openImageViewer(src, img.dataset.n || 'image');
+          return;
+        }
+        const mediaBox = e.target.closest('.zmedia');
+        if (mediaBox) { loadLazyMedia(mediaBox); return; }
+        const card = e.target.closest('.zfile-card');
+        if (card) {
+          await openAttachment(Number(card.dataset.d) || 1, card.dataset.k,
+            card.dataset.n || 'file', card.dataset.m || '');
+        }
+      });
+    }
+
+    /* 图片预览：点遮罩或关闭按钮退出 */
+    const viewer = $('#imgViewer');
+    if (viewer) {
+      viewer.addEventListener('click', e => {
+        if (e.target === viewer || e.target.closest('#imgViewerClose')) closeImageViewer();
+      });
+    }
+
+    /* 文件服务设置 */
+    const btnDriveSave = $('#btnDriveSave');
+    if (btnDriveSave) btnDriveSave.addEventListener('click', saveDriveConfig);
+    const btnDriveClear = $('#btnDriveClear');
+    if (btnDriveClear) btnDriveClear.addEventListener('click', clearDriveConfig);
+    renderDriveSettings();
+
     // 设置页交互
     const segBind = (sel, key) => {
       $$(sel + ' button').forEach(b => {
@@ -1724,6 +2273,16 @@ function initChatPage() {
     swBind('#swDesktop', 'notifyDesktop');
     swBind('#swDnd', 'dnd');
     swBind('#swAutoImg', 'autoDownloadImage');
+    swBind('#swWxPush', 'wxPush');
+
+    const wxKeyInput = $('#wxPushKey');
+    if (wxKeyInput) {
+      wxKeyInput.value = settings.wxPushKey || '';
+      wxKeyInput.addEventListener('change', () => {
+        settings.wxPushKey = wxKeyInput.value.trim();
+        saveSettings();
+      });
+    }
 
     const saveNick = $('#btnSaveNick');
     if (saveNick) saveNick.addEventListener('click', saveNickname);
@@ -1737,7 +2296,9 @@ function initChatPage() {
     $$('#settingsScroll [data-act]').forEach(cell => {
       cell.addEventListener('click', () => {
         const act = cell.dataset.act;
-        if (act === 'testNotify') {
+        if (act === 'wxPushTest') {
+          wxPushTest();
+        } else if (act === 'testNotify') {
           beep();
           if (settings.notifyDesktop) desktopNotify('梓睿聊天 · 测试通知', '如果你看到这条通知，说明桌面通知已生效 🎉');
           toast(settings.notifySound ? '已播放测试提示音' : '提示音已关闭');
@@ -1763,6 +2324,9 @@ function initChatPage() {
 
     // 返回键：先关全屏页
     window.addEventListener('popstate', () => {
+      // 图片预览 / ＋ 面板打开时，返回键先关它们
+      if ($('#imgViewer') && $('#imgViewer').classList.contains('show')) { closeImageViewer(); return; }
+      if ($('#attachSheet') && $('#attachSheet').classList.contains('show')) { closeAttachPanel(); return; }
       if ($('#settingsView') && $('#settingsView').classList.contains('open')) { closeSettingsView(); return; }
       if ($('#chatView') && $('#chatView').classList.contains('open')) {
         closeChatView();
@@ -1831,95 +2395,12 @@ function initChatPage() {
   });
 }
 
-/* ============================ 页面：首页 ============================ */
-function initHomePage() {
-  const me = loadUser();
-  const app = $('#app');
-  const guest = $('#guestState');
-
-  if (!me) {
-    if (guest) guest.style.display = 'flex';
-    return;
-  }
-  if (app) app.style.display = 'flex';
-
-  function paint() {
-    const name = me.username || (me.email ? me.email.split('@')[0] : '用户');
-    const initial = (name || '?').charAt(0).toUpperCase();
-    const avatar = $('#meAvatar');
-    if (avatar) avatar.textContent = initial;
-    const n = $('#meName');
-    if (n) n.textContent = name;
-    const id = $('#meId');
-    if (id) id.textContent = me.id;
-    const hint = $('#homeAccountHint');
-    if (hint) hint.textContent = '已登录：' + name;
-    const themeHint = $('#meThemeHint');
-    if (themeHint) themeHint.textContent = resolvedTheme() === 'dark' ? '深色' : '浅色';
-    const setHint = $('#meSettingsHint');
-    if (setHint) setHint.textContent = '账号、外观、通知';
-  }
-  paint();
-
-  // 最近会话（读聊天页写入的缓存）
-  const recent = cache.conversations();
-  const box = $('#recentList');
-  if (box) {
-    if (!recent || !recent.length) {
-      box.innerHTML = '<div class="cell"><span class="cell-desc">打开聊天页后会在这里显示最近会话</span></div>';
-    } else {
-      const sorted = recent.slice().sort((a, b) => new Date(b.last_time || 0) - new Date(a.last_time || 0)).slice(0, 5);
-      box.innerHTML = sorted.map(c => '' +
-        '<a class="cell" href="chat.html?channel=' + encodeURIComponent(c.id) + '">' +
-          '<span class="avatar' + (c.type === 'official' ? ' official' : '') + '">' +
-            (c.type === 'official' ? '📢' : esc((c.name || '?').charAt(0).toUpperCase())) +
-          '</span>' +
-          '<span class="cell-main">' +
-            '<span class="cell-label">' + esc(c.name || '会话') + '</span>' +
-            '<span class="cell-desc">' + esc(timeLabel(c.last_time) || '暂无消息') + '</span>' +
-          '</span>' +
-          (c.unread > 0 && settings.showBadge
-            ? '<span class="badge-inline">' + (c.unread > 99 ? '99+' : c.unread) + '</span>'
-            : '') +
-          '<span class="cell-arrow"></span>' +
-        '</a>').join('');
-    }
-  }
-
-  bindTabbar();
-
-  document.addEventListener('click', e => {
-    const cell = e.target.closest('[data-act]');
-    if (!cell) return;
-    const act = cell.dataset.act;
-    if (act === 'goChat') {
-      const focus = cell.dataset.focus || '';
-      location.href = 'chat.html' + (focus ? ('?focus=' + encodeURIComponent(focus)) : '');
-    } else if (act === 'toggleTheme') {
-      settings.theme = resolvedTheme() === 'dark' ? 'light' : 'dark';
-      saveSettings();
-      applyTheme();
-      paint();
-      toast(settings.theme === 'dark' ? '已切换到深色' : '已切换到浅色');
-    } else if (act === 'about') {
-      openSheet('梓睿聊天 · 手机版', [
-        { label: '版本 1.0.0', run: () => {} },
-        { label: '打开电脑版', run: () => { location.href = '../index.html'; } },
-        { label: '检查更新', run: () => toast('当前已是最新版本') },
-      ]);
-    } else if (act === 'logout') {
-      logout();
-    }
-  });
-
-  switchTab((history.state && history.state.tab) || 'chats');
-}
-
 /* ============================ 启动分发 ============================ */
+/* 手机版首页已在 v1.0.0 去掉：index.html 只做跳转（chat.html / login.html），
+   不再加载本文件，因此这里只负责聊天页。 */
 function boot() {
   try {
     if (document.getElementById('chatView')) initChatPage();
-    else if (document.getElementById('app')) initHomePage();
   } catch (e) {
     logError('boot', e);
   }

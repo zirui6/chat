@@ -102,6 +102,8 @@
     </div>    <div class="input-area" id="inputArea" style="display:none;">
       <div class="toolbar">
         <button class="tool" id="toolEmoji" title="表情">🙂</button>
+        <button class="tool" id="toolAttach" title="发送图片 / 文件（也可拖拽或粘贴）">📎</button>
+        <input type="file" id="filePicker" multiple hidden>
       </div>
       <div class="input-row">
         <textarea id="msgInput" placeholder="" rows="1"></textarea>
@@ -112,6 +114,19 @@
 </div>
 
 <div class="ctx-menu" id="ctxMenu"></div>
+
+<!-- 图片预览 -->
+<div class="zfile-lightbox" id="fileLightbox">
+  <img id="fileLightboxImg" alt="">
+  <button class="zfile-lb-close" id="fileLightboxClose" title="关闭">✕</button>
+  <a class="zfile-lb-save" id="fileLightboxSave" download>下载原图</a>
+</div>
+
+<!-- 上传进度 -->
+<div class="zfile-upload" id="uploadBar">
+  <div class="zu-text" id="uploadText">正在上传…</div>
+  <div class="zu-track"><div class="zu-fill" id="uploadFill"></div></div>
+</div>
 
 <!-- ============================================================
      设置面板（微信电脑版「设置」窗口）
@@ -139,6 +154,9 @@
         <div class="sn-sep"></div>
         <button type="button" data-tab="chat">
           <span class="sn-icon nav-discover"></span>聊天
+        </button>
+        <button type="button" data-tab="drive">
+          <span class="sn-icon nav-settings"></span>文件服务
         </button>
         <button type="button" data-tab="about">
           <span class="sn-icon nav-home"></span>关于与退出
@@ -333,6 +351,30 @@
             </div>
           </div>
 
+          <h4 class="sp-sub">微信实时推送</h4>
+          <div class="set-group">
+            <div class="set-row">
+              <div class="row-main">
+                <div class="row-label">推送到微信</div>
+                <div class="row-desc">收到不在当前会话的新消息时，推到你的微信「梓睿」公众号</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="swWxPush">
+                <span class="track"></span>
+              </label>
+            </div>
+            <div class="set-form">
+              <div class="sf-row">
+                <label for="wxPushKey">推送密钥（可选）</label>
+                <input type="password" id="wxPushKey" placeholder="与服务端 PUSH_KEY 一致，没设置就留空">
+              </div>
+              <div class="sf-actions">
+                <button class="btn-row primary" id="btnWxPushTest">发送测试</button>
+                <span class="sf-hint" id="wxPushHint">账号需先在微信里打开「梓睿」公众号完成绑定</span>
+              </div>
+            </div>
+          </div>
+
           <h4 class="sp-sub">测试</h4>
           <div class="set-group">
             <div class="set-row clickable" id="rowTestNotify">
@@ -396,6 +438,65 @@
           </div>
         </section>
 
+        <!-- ---------- 文件服务 ---------- -->
+        <section class="settings-panel" data-panel="drive">
+          <h3 class="sp-title">文件服务</h3>
+
+          <h4 class="sp-sub">梓睿云盘（附件上传 / 下载）</h4>
+          <div class="set-group">
+            <div class="set-row">
+              <div class="row-main">
+                <div class="row-label">服务地址</div>
+                <div class="row-desc">drive.ziruicloud.de5.net · 写入 API（上传 + 读取）</div>
+              </div>
+              <div class="row-value" id="drvState">未配置</div>
+            </div>
+            <div class="set-form">
+              <div class="sf-row">
+                <label for="drvUser">云盘账号</label>
+                <input type="text" id="drvUser" placeholder="zirui" autocomplete="username">
+              </div>
+              <div class="sf-row">
+                <label for="drvPass">云盘密码</label>
+                <input type="password" id="drvPass" placeholder="仅保存在本机浏览器" autocomplete="current-password">
+              </div>
+              <div class="sf-actions">
+                <button class="btn-row primary" id="btnDriveSave">保存并测试</button>
+                <button class="btn-row" id="btnDriveClear">清除</button>
+                <span class="sf-hint" id="drvHint">账号密码只存本机，用来换 7 天有效的上传/读取令牌</span>
+              </div>
+            </div>
+          </div>
+
+          <h4 class="sp-sub">上传规则</h4>
+          <div class="set-group">
+            <div class="set-row">
+              <div class="row-main">
+                <div class="row-label">后端文件名</div>
+                <div class="row-desc">时间戳_随机串.扩展名（如 1796547917123_a3f9.pdf）</div>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="row-main">
+                <div class="row-label">上传目录</div>
+                <div class="row-desc">chat/YYYYMM，按月份归档</div>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="row-main">
+                <div class="row-label">聊天里显示的名字</div>
+                <div class="row-desc">取自消息记录中的原始文件名，与后端文件名无关</div>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="row-main">
+                <div class="row-label">单文件上限</div>
+                <div class="row-desc">90MB 以内直传，超过自动改 8MB 分片；单文件最大 2GB</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- ---------- 关于与退出 ---------- -->
         <section class="settings-panel" data-panel="about">
           <h3 class="sp-title">关于与退出</h3>
@@ -426,6 +527,20 @@
             <div class="set-row clickable" id="rowHome">
               <div class="row-main">
                 <div class="row-label">返回首页</div>
+              </div>
+              <span class="row-arrow"></span>
+            </div>
+            <div class="set-row clickable" id="rowUserCenter">
+              <div class="row-main">
+                <div class="row-label">用户中心</div>
+                <div class="row-desc">在网页版管理个人资料、安全设置与云盘</div>
+              </div>
+              <span class="row-arrow"></span>
+            </div>
+            <div class="set-row clickable" id="rowSiteHome">
+              <div class="row-main">
+                <div class="row-label">官网首页</div>
+                <div class="row-desc">zirui6.github.io</div>
               </div>
               <span class="row-arrow"></span>
             </div>
@@ -492,6 +607,7 @@
   </div>
 </div>
 
+<script src="drive.js"></script>
 <script src="chat.js"></script>
 </body>
 </html>

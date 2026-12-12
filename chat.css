@@ -804,3 +804,86 @@ html[data-density="loose"]     { --msg-density:22px; }
   .settings-nav { width:112px; padding:8px 6px; }
   .settings-nav button { padding:9px 8px; font-size:12.5px; }
 }
+
+/* ==========================================================================
+   附件（梓睿云盘）：图片缩略图 / 文件卡片 / 语音 / 视频 / 预览
+   ========================================================================== */
+.msg .msg-bubble.zfile { padding:0; background:transparent !important; box-shadow:none; }
+.msg .msg-bubble.zfile::before { display:none; }
+
+.zfile-img {
+  display:block; max-width:230px; max-height:230px; min-width:90px; min-height:60px;
+  border-radius:5px; object-fit:cover; cursor:zoom-in;
+  background:var(--search-bg) center/24px 24px no-repeat;
+}
+.zfile-img.loading { animation:zfilePulse 1.2s ease-in-out infinite; }
+@keyframes zfilePulse { 0%,100%{opacity:.55} 50%{opacity:.9} }
+
+.zfile-card {
+  display:flex; align-items:center; gap:11px; width:min(300px,62vw);
+  padding:11px 13px; border-radius:5px; background:var(--card-bg);
+  border:1px solid var(--panel-border); box-shadow:var(--shadow-sm);
+  cursor:pointer; text-align:left; color:var(--text); font:inherit;
+  transition:background .15s;
+}
+.zfile-card:hover { background:var(--hover); }
+.zfile-card .zf-ico {
+  width:38px; height:38px; flex:0 0 38px; border-radius:7px; display:flex;
+  align-items:center; justify-content:center; font-size:20px; background:var(--search-bg);
+}
+.zfile-card .zf-main {
+  min-width:0; flex:1; display:flex; flex-direction:column; gap:3px; justify-content:center;
+}
+.zfile-card .zf-name {
+  font-size:13.5px; font-weight:500; line-height:1.3; word-break:break-all;
+  display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.zfile-card .zf-meta { font-size:11.5px; color:var(--text-3); line-height:1.25; display:block; }
+.zfile-card .zf-dl {
+  flex:0 0 auto; font-size:11.5px; color:var(--link); padding:4px 2px;
+}
+
+.zfile-audio { width:min(260px,60vw); }
+.zfile-video { max-width:min(320px,70vw); border-radius:5px; display:block; }
+
+/* 图片预览 */
+.zfile-lightbox {
+  position:fixed; inset:0; z-index:9000; display:none; align-items:center;
+  justify-content:center; background:rgba(0,0,0,.88); padding:36px;
+}
+.zfile-lightbox.show { display:flex; }
+.zfile-lightbox img { max-width:92vw; max-height:88vh; border-radius:4px; }
+.zfile-lb-close {
+  position:absolute; top:18px; right:22px; width:38px; height:38px; border-radius:50%;
+  border:none; background:rgba(255,255,255,.16); color:#fff; font-size:17px; cursor:pointer;
+}
+.zfile-lb-save {
+  position:absolute; bottom:26px; left:50%; transform:translateX(-50%);
+  padding:9px 22px; border-radius:20px; background:rgba(255,255,255,.92);
+  color:#191919; font-size:13px; text-decoration:none;
+}
+
+/* 上传进度 */
+.zfile-upload {
+  position:fixed; left:50%; bottom:96px; transform:translateX(-50%) translateY(12px);
+  z-index:8000; width:min(340px,80vw); padding:13px 16px; border-radius:9px;
+  background:var(--card-bg); border:1px solid var(--panel-border);
+  box-shadow:var(--shadow-panel); opacity:0; pointer-events:none; transition:.2s;
+}
+.zfile-upload.show { opacity:1; transform:translateX(-50%) translateY(0); }
+.zfile-upload .zu-text {
+  font-size:12.5px; color:var(--text-2); margin-bottom:8px;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.zfile-upload .zu-track { height:4px; border-radius:2px; background:var(--search-bg); overflow:hidden; }
+.zfile-upload .zu-fill { height:100%; width:0; background:var(--brand); transition:width .2s; }
+
+/* 拖拽上传高亮 */
+#chatPanel.drop-active { position:relative; }
+#chatPanel.drop-active::after {
+  content:'松开发送文件到当前会话';
+  position:absolute; inset:10px; z-index:60; display:flex; align-items:center;
+  justify-content:center; border:2px dashed var(--brand); border-radius:10px;
+  background:rgba(7,193,96,.06); color:var(--brand); font-size:14px; font-weight:600;
+  pointer-events:none;
+}

@@ -89,10 +89,6 @@
           <span class="cell-value" id="cellSettingsHint"></span>
           <span class="cell-arrow"></span>
         </div>
-        <a class="cell" href="index.html">
-          <span class="cell-label">返回首页</span>
-          <span class="cell-arrow"></span>
-        </a>
         <div class="cell" data-act="about">
           <span class="cell-label">关于</span>
           <span class="cell-value" id="cellVersion"></span>
@@ -150,6 +146,7 @@
   </div>
 
   <footer class="composer" id="composer">
+    <button class="composer-icon" data-icon="plus" id="btnPlus" aria-label="发送图片 / 文件"></button>
     <button class="composer-icon" data-icon="emoji" id="btnEmoji" aria-label="表情"></button>
     <textarea id="msgInput" rows="1" placeholder="发消息…" enterkeyhint="send"></textarea>
     <button class="send-btn" id="sendBtn">发送</button>
@@ -280,6 +277,29 @@
       </div>
     </div>
 
+    <!-- 微信实时推送 -->
+    <div class="group-title">微信实时推送</div>
+    <div class="group">
+      <div class="cell">
+        <div class="cell-main">
+          <span class="cell-label">推送到微信</span>
+          <span class="cell-desc">别的会话来新消息时，推到「梓睿」公众号</span>
+        </div>
+        <label class="switch"><input type="checkbox" id="swWxPush"><span class="track"></span></label>
+      </div>
+      <div class="cell stack">
+        <span class="cell-label">推送密钥（可选）</span>
+        <input class="cell-input full" id="wxPushKey" type="password" placeholder="与服务端一致，没设置就留空" autocomplete="off">
+      </div>
+      <div class="cell" data-act="wxPushTest">
+        <span class="cell-label">发送测试消息</span>
+        <span class="cell-arrow"></span>
+      </div>
+      <div class="cell">
+        <span class="cell-desc" id="wxPushHint">账号需先在微信里打开「梓睿」公众号完成绑定</span>
+      </div>
+    </div>
+
     <!-- 聊天与存储 -->
     <div class="group-title">聊天与存储</div>
     <div class="group">
@@ -309,6 +329,35 @@
       <div class="cell" data-act="resetSet">
         <span class="cell-label">恢复默认设置</span>
         <span class="cell-arrow"></span>
+      </div>
+    </div>
+
+    <!-- 文件服务（梓睿云盘） -->
+    <div class="group-title">文件服务</div>
+    <div class="group">
+      <div class="cell">
+        <div class="cell-main">
+          <span class="cell-label">梓睿云盘</span>
+          <span class="cell-desc">图片 / 语音 / 视频 / 文件都从这里上传下载</span>
+        </div>
+        <span class="cell-value" id="drvState">未配置</span>
+      </div>
+      <div class="cell stack">
+        <span class="cell-label">云盘账号</span>
+        <input class="cell-input full" id="drvUser" type="text" placeholder="云盘账号" autocomplete="username">
+        <span class="cell-label" style="margin-top:6px;">云盘密码</span>
+        <input class="cell-input full" id="drvPass" type="password" placeholder="仅保存在本机" autocomplete="current-password">
+        <div class="drv-actions">
+          <button class="mini-btn primary" id="btnDriveSave">保存并测试</button>
+          <button class="mini-btn" id="btnDriveClear">清除</button>
+        </div>
+        <span class="cell-desc" id="drvHint">账号密码只存本机，用来换 7 天有效的上传 / 读取令牌</span>
+      </div>
+      <div class="cell">
+        <div class="cell-main">
+          <span class="cell-label">上传规则</span>
+          <span class="cell-desc">后端名：时间戳_随机串.扩展名 · 目录：chat/YYYYMM · 单文件 ≤ 90MB 直传，更大的自动 8MB 分片</span>
+        </div>
       </div>
     </div>
 
@@ -349,6 +398,40 @@
 <div class="action-sheet" id="actionSheet"></div>
 <div class="toast" id="toast"></div>
 
+<!-- 附件入口：＋ 面板（图片 / 文件 / 拍照） -->
+<div class="attach-sheet" id="attachSheet">
+  <div class="as-grid">
+    <button class="as-item" type="button" data-pick="image">
+      <span class="as-ico">🖼️</span><span class="as-label">图片</span>
+    </button>
+    <button class="as-item" type="button" data-pick="file">
+      <span class="as-ico">📄</span><span class="as-label">文件</span>
+    </button>
+    <button class="as-item" type="button" data-pick="camera">
+      <span class="as-ico">📷</span><span class="as-label">拍照</span>
+    </button>
+  </div>
+  <button class="as-cancel" type="button" id="attachCancel">取消</button>
+</div>
+<!-- 三个隐藏文件选择器：相册多选 / 任意文件多选 / 直接调用相机 -->
+<input type="file" id="pickImage" accept="image/*" multiple hidden>
+<input type="file" id="pickFile" multiple hidden>
+<input type="file" id="pickCamera" accept="image/*" capture="environment" hidden>
+
+<!-- 图片全屏预览：黑色遮罩 + 关闭 + 保存原图 -->
+<div class="zfile-lightbox" id="imgViewer">
+  <img id="imgViewerImg" alt="">
+  <button class="zfile-lb-close" id="imgViewerClose" type="button" aria-label="关闭">✕</button>
+  <a class="zfile-lb-save" id="imgViewerSave" download>保存原图</a>
+</div>
+
+<!-- 上传进度（文件名 + 百分比进度条） -->
+<div class="zfile-upload" id="uploadBar">
+  <div class="zu-text" id="uploadText">正在上传…</div>
+  <div class="zu-track"><div class="zu-fill" id="uploadFill"></div></div>
+</div>
+
+<script src="drive.js"></script>
 <script src="phone.js"></script>
 </body>
 </html>

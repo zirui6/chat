@@ -1,0 +1,12 @@
+import fs from 'node:fs';
+const html = fs.readFileSync(new URL('../chat.html', import.meta.url), 'utf8');
+const js = fs.readFileSync(new URL('../chat.js', import.meta.url), 'utf8');
+const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
+const used = new Set([...js.matchAll(/\$\('#([A-Za-z0-9_-]+)'\)/g)].map((m) => m[1]));
+const missing = [...used].filter((x) => !ids.has(x));
+console.log('html ids:', ids.size, '| js refs:', used.size);
+console.log('missing ids:', missing.length ? missing.join(', ') : '(none)');
+const panels = new Set([...html.matchAll(/data-panel="([^"]+)"/g)].map((m) => m[1]));
+const tabs = new Set([...html.matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]));
+console.log('tabs:', [...tabs].join(','), '| panels:', [...panels].join(','));
+console.log('tab/panel 不匹配:', [...tabs].filter((t) => !panels.has(t)).join(',') || '(none)');

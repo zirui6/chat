@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN" id="htmlRoot" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<title>附件气泡样式预览</title>
+<link rel="stylesheet" href="../chat.css">
+<style>
+  body { background:var(--pane-bg); padding:24px; }
+  .messages { display:flex; flex-direction:column; gap:var(--msg-density); max-width:720px; margin:0 auto; }
+  .pv-title { max-width:720px; margin:0 auto 14px; font:600 13px/1.5 system-ui; color:var(--text-3); }
+</style>
+</head>
+<body>
+<div class="pv-title">附件气泡视觉自检（样式取自 chat.css，结构与 chat.js 的 attachmentHtml 一致）</div>
+<div class="messages" id="messages"></div>
+
+<script src="../drive.js"></script>
+<script>
+/* 与 chat.js attachmentHtml 相同的结构，用来检查 CSS */
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+function attachmentHtml(f) {
+  const k = escapeHtml(f.k), n = escapeHtml(f.n), d = f.d || 1;
+  if (f.c === 'image') {
+    return `<div class="msg-bubble zfile"><div class="zfile-img" style="display:flex;align-items:center;justify-content:center;color:#8c8c8c;font-size:12px;">图片缩略图 220×146</div></div>`;
+  }
+  if (f.c === 'audio') {
+    return `<div class="msg-bubble zfile"><audio class="zfile-audio" controls></audio></div>`;
+  }
+  if (f.c === 'video') {
+    return `<div class="msg-bubble zfile"><div class="zfile-video" style="height:150px;background:#000;color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;">视频</div></div>`;
+  }
+  const ext = ZDrive.extOf(f.n);
+  return `<div class="msg-bubble zfile">
+    <button class="zfile-card">
+      <span class="zf-ico">${ZDrive.fileIcon(ext)}</span>
+      <span class="zf-main">
+        <span class="zf-name">${n}</span>
+        <span class="zf-meta">${ZDrive.formatBytes(f.s)}${ext ? ' · ' + ext.toUpperCase() : ''}</span>
+      </span>
+      <span class="zf-dl">打开</span>
+    </button></div>`;
+}
+function bubble(name, self, inner) {
+  return `<div class="msg ${self ? 'self' : ''}">
+    <div class="msg-avatar">${escapeHtml(name[0])}</div>
+    <div class="msg-body"><div class="msg-name">${escapeHtml(name)}</div>${inner}</div></div>`;
+}
+const files = [
+  { k: 'k1', n: '2026 年度报告.pdf', s: 184320, m: 'application/pdf', c: 'file' },
+  { k: 'k2', n: '预算明细.xlsx', s: 48211, m: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', c: 'file' },
+  { k: 'k3', n: '合影.png', s: 921600, m: 'image/png', c: 'image' },
+  { k: 'k4', n: '会议录音.m4a', s: 2048000, m: 'audio/mp4', c: 'audio' },
+];
+document.getElementById('messages').innerHTML =
+  bubble('张小睿', false, attachmentHtml(files[0])) +
+  bubble('我', true, attachmentHtml(files[2])) +
+  bubble('张小睿', false, attachmentHtml(files[1])) +
+  bubble('我', true, attachmentHtml(files[3])) +
+  bubble('张小睿', false, '<div class="msg-bubble">看下这份文件</div>');
+</script>
+</body>
+</html>

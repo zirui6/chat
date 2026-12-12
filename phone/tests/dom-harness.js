@@ -29,11 +29,17 @@ function matchesAny(el, selector) {
 
 function matchSimple(el, sel) {
   if (!el || el.nodeType !== 1) return false;
+  const src = String(sel).trim();
+  if (!src) return false;
+  // 选择器列表（逗号分隔）任意一个命中即可
+  if (src.indexOf(',') >= 0) {
+    return src.split(',').some(part => matchSimple(el, part.trim()));
+  }
   const own = el.attributes || {};
   let ok = true;
 
   // [attr] / [attr="value"]
-  const attrMatches = String(sel).match(/\[[^\]]*\]/g) || [];
+  const attrMatches = src.match(/\[[^\]]*\]/g) || [];
   attrMatches.forEach(a => {
     const m = a.match(/\[([^\]=]+)(?:=("?)([^"\]]*)\2)?\]/);
     if (!m) return;
@@ -43,13 +49,16 @@ function matchSimple(el, sel) {
     if (value !== undefined && String(own[name]) !== value) ok = false;
   });
 
-  const bare = String(sel).replace(/\[[^\]]*\]/g, '').replace(/::?[a-z-]+(\([^)]*\))?/g, '');
-  if (bare.startsWith('.')) {
-    if (!String(own.class || '').split(/\s+/).includes(bare.slice(1))) ok = false;
-  } else if (bare.startsWith('#')) {
-    if (own.id !== bare.slice(1)) ok = false;
-  } else if (bare) {
-    if (el.tagName.toLowerCase() !== bare.toLowerCase()) ok = false;
+  // 去掉属性与伪类，剩下 tag / #id / .class 的组合（如 img.zfile-img）
+  const bare = src.replace(/\[[^\]]*\]/g, '').replace(/::?[a-z-]+(\([^)]*\))?/g, '').trim();
+  if (bare) {
+    const tagPart = /^([a-zA-Z][a-zA-Z0-9-]*)/.exec(bare);
+    if (tagPart && el.tagName.toLowerCase() !== tagPart[1].toLowerCase()) ok = false;
+    const idPart = /#([\w-]+)/.exec(bare);
+    if (idPart && own.id !== idPart[1]) ok = false;
+    const classParts = bare.match(/\.[\w-]+/g) || [];
+    const classes = String(own.class || '').split(/\s+/).filter(Boolean);
+    classParts.forEach(c => { if (classes.indexOf(c.slice(1)) < 0) ok = false; });
   }
   return ok;
 }
@@ -95,6 +104,8 @@ class FakeElement {
   set className(v) { this.attributes.class = String(v); }
   get href() { return this.attributes.href || ''; }
   set href(v) { this.attributes.href = String(v); }
+  get src() { return this.attributes.src || ''; }
+  set src(v) { this.attributes.src = String(v); }
   get checked() { return this.attributes.checked === true; }
   set checked(v) { this.attributes.checked = !!v; }
   get disabled() { return this.attributes.disabled === true; }
@@ -113,7 +124,13 @@ class FakeElement {
 
   get classList() { return classList(this); }
   get innerHTML() { return this._html; }
-  set innerHTML(v) { this._html = String(v); this.children = []; }
+  set innerHTML(v) {
+    this._html = String(v);
+    // 与浏览器一致：innerHTML 赋值要真的解析出子节点，否则后续 querySelector 查不到
+    const frag = parseFragment(this._html);
+    this.children = frag;
+    frag.forEach(n => { n.parentNode = this; });
+  }
   get outerHTML() { return '<' + this.tagName.toLowerCase() + '>' + this._html; }
 
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
@@ -126,9 +143,15 @@ class FakeElement {
       if (matchSimple(node, last)) {
         let n = node.parentNode;
         let ok = ancestors.length === 0;
+        // 后代选择器：每个祖先选择器只要在更上层任意一处命中即可
         for (let i = ancestors.length - 1; i >= 0 && n; i--) {
-          if (matchSimple(n, ancestors[i])) { ok = true; break; }
-          n = n.parentNode;
+          let found = false;
+          while (n) {
+            if (matchSimple(n, ancestors[i])) { found = true; n = n.parentNode; break; }
+            n = n.parentNode;
+          }
+          if (!found) { ok = false; break; }
+          ok = true;
         }
         if (ok) out.push(node);
       }
@@ -183,6 +206,7 @@ class FakeElement {
   getBoundingClientRect() { return { top: 0, left: 0, width: 400, height: 60, right: 400, bottom: 60 }; }
   getAttribute(n) { return this.attributes[n] === undefined ? null : this.attributes[n]; }
   setAttribute(n, v) { this.attributes[n] = String(v); }
+  removeAttribute(n) { delete this.attributes[n]; }
   closest(sel) { let n = this; while (n) { if (matchesAny(n, sel)) return n; n = n.parentNode; } return null; }
 }
 
@@ -446,6 +470,10 @@ function extractScripts(html) {
 }
 
 /* ------------------------------------------------------------------ 用例 */
+/* 按 docs/ATTACHMENT_SPEC.md 生成附件消息信封（单行 [[ZFILE]]{json}） */
+function zfileMsg(meta) {
+  return '[[ZFILE]]' + JSON.stringify(Object.assign({ v: 1, d: 1, w: 0, h: 0 }, meta));
+}
 const FIXTURES = {
   profiles: [
     { id: 'u10000', nickname: '梓睿' },
@@ -464,6 +492,11 @@ const FIXTURES = {
     { id: 'm2', channel_id: '11111111-1111-1111-1111-111111111111', user_id: 'u10000', content: '早！今天也要加油 💪', created_at: new Date(Date.now() - 3500000).toISOString() },
     { id: 'm3', channel_id: 'chan-priv-1', user_id: 'u10006', content: '晚上一起吃饭吗？', created_at: new Date(Date.now() - 600000).toISOString() },
     { id: 'm4', channel_id: 'chan-group-1', user_id: 'u10001', content: '周末的行程我发群里了', created_at: new Date(Date.now() - 300000).toISOString() },
+    // 四条附件消息（图片 / 语音 / 视频 / 文件），用于校验手机版云盘气泡渲染
+    { id: 'm5', channel_id: '11111111-1111-1111-1111-111111111111', user_id: 'u10001', content: zfileMsg({ k: 'chat/202612/1796547917123_a3f9c1d8.png', n: '风景照.png', s: 204800, m: 'image/png', c: 'image', w: 800, h: 600 }), created_at: new Date(Date.now() - 240000).toISOString() },
+    { id: 'm6', channel_id: '11111111-1111-1111-1111-111111111111', user_id: 'u10001', content: zfileMsg({ k: 'chat/202612/1796547917200_b1c2d3e4.mp3', n: '语音留言.mp3', s: 51200, m: 'audio/mpeg', c: 'audio' }), created_at: new Date(Date.now() - 230000).toISOString() },
+    { id: 'm7', channel_id: '11111111-1111-1111-1111-111111111111', user_id: 'u10001', content: zfileMsg({ k: 'chat/202612/1796547917300_c3d4e5f6.mp4', n: '旅行片段.mp4', s: 5242880, m: 'video/mp4', c: 'video' }), created_at: new Date(Date.now() - 220000).toISOString() },
+    { id: 'm8', channel_id: '11111111-1111-1111-1111-111111111111', user_id: 'u10001', content: zfileMsg({ k: 'chat/202612/1796547917400_d4e5f6a7.pdf', n: '季度报表.pdf', s: 184320, m: 'application/pdf', c: 'file' }), created_at: new Date(Date.now() - 210000).toISOString() },
   ],
   devices: [
     { user_id: 'u10000', device_id: 'h5-abc', device_name: 'Chrome / Android', last_active_at: new Date().toISOString() },
@@ -507,7 +540,17 @@ function runPage(file, url, opts) {
     }
   });
 
-  // 外链脚本
+  // 外链脚本：先 drive.js（附件协议），再 phone.js（页面逻辑）
+  if (html.includes('drive.js')) {
+    const driveCode = fs.readFileSync(path.join(PHONE, 'drive.js'), 'utf8');
+    try {
+      new vm.Script(driveCode, { filename: 'drive.js' }).runInContext(context);
+      env.log.push('drive.js ok');
+    } catch (e) {
+      problems.push(file + ' drive.js: ' + e.message);
+      env.log.push('drive.js FAILED: ' + e.message);
+    }
+  }
   if (html.includes('phone.js')) {
     const code = fs.readFileSync(path.join(PHONE, 'phone.js'), 'utf8');
     try {
@@ -546,10 +589,12 @@ async function testChatPage() {
   notes.push('chat.html 列表含兰(私聊昵称): ' + html.includes('兰'));
   notes.push('chat.html 列表含群名: ' + html.includes('周末出游群'));
   notes.push('chat.html 预览含最后消息: ' + html.includes('周末的行程我发群里了'));
+  notes.push('chat.html 附件预览转成 [文件]: ' + html.includes('[文件] 季度报表.pdf'));
 
   if (!html.includes('公共聊天')) problems.push('会话列表未渲染出公共聊天');
   if (!html.includes('周末出游群')) problems.push('会话列表未渲染出群聊');
   if (!html.includes('兰')) problems.push('私聊未取到对方昵称');
+  if (!html.includes('[文件] 季度报表.pdf')) problems.push('会话列表未把附件转成 [文件] 预览');
 
   // 点击第一个会话（公共聊天）→ 打开聊天页并渲染消息
   const items = list ? list.querySelectorAll('.list-item') : [];
@@ -570,6 +615,59 @@ async function testChatPage() {
     const msgHtml = messages ? messages.innerHTML : '';
     notes.push('chat.html 打开会话后消息区含消息: ' + (msgHtml.includes('大家早上好呀')));
     notes.push('chat.html 自己的气泡 self: ' + msgHtml.includes('msg self'));
+    // 附件气泡：图片 / 语音 / 视频 / 文件四种分支
+    notes.push('chat.html 附件-图片气泡: ' + msgHtml.includes('zfile-img'));
+    notes.push('chat.html 附件-语音气泡(preload=none): ' + /<audio[^>]*preload="none"/.test(msgHtml));
+    notes.push('chat.html 附件-视频气泡(preload=none): ' + /<video[^>]*preload="none"/.test(msgHtml));
+    notes.push('chat.html 附件-文件卡片(原名+大小): ' + (msgHtml.includes('zfile-card') && msgHtml.includes('季度报表.pdf') && msgHtml.includes('180.0 KB')));
+    if (!msgHtml.includes('zfile-img')) problems.push('图片附件未渲染成缩略图气泡');
+    if (!/<audio[^>]*preload="none"/.test(msgHtml)) problems.push('语音附件未渲染成 <audio preload="none">');
+    if (!/<video[^>]*preload="none"/.test(msgHtml)) problems.push('视频附件未渲染成 <video preload="none">');
+    if (!msgHtml.includes('季度报表.pdf')) problems.push('文件附件未渲染成文件卡片');
+
+    // 图片点击 → 全屏预览（用假 blob 地址模拟已加载完成）
+    const imgEl = env.document.querySelectorAll('img[data-k]')[0];
+    if (imgEl) {
+      imgEl.setAttribute('src', 'blob:mock-image');
+      imgEl.dispatch('click');
+      await new Promise(r => setTimeout(r, 30));
+      const viewer = env.byId.get('imgViewer');
+      notes.push('chat.html 图片点击打开全屏预览: ' + viewer.classList.contains('show'));
+      notes.push('chat.html 预览「保存原图」链接: ' + (env.byId.get('imgViewerSave') || {}).getAttribute('href'));
+      notes.push('chat.html 预览图片地址: ' + (env.byId.get('imgViewerImg') || {}).getAttribute('src'));
+      if (!viewer.classList.contains('show')) problems.push('点击图片没有打开全屏预览');
+      if ((env.byId.get('imgViewerSave') || {}).getAttribute('href') !== 'blob:mock-image') {
+        problems.push('预览层的「保存原图」没有指向 blob 地址');
+      }
+      (env.byId.get('imgViewerClose') || { dispatch() {} }).dispatch('click');
+      notes.push('chat.html 预览关闭后隐藏: ' + !viewer.classList.contains('show'));
+    } else {
+      problems.push('消息里找不到图片附件元素');
+    }
+
+    // 语音 / 视频气泡：点击才加载；未配置云盘时应给出「加载失败，点击重试」
+    const zmedia = env.document.querySelectorAll('.zmedia')[0];
+    if (zmedia) {
+      zmedia.dispatch('click');
+      await new Promise(r => setTimeout(r, 50));
+      const tip = zmedia.querySelector('.zf-tip');
+      notes.push('chat.html 语音/视频点击后加载提示: ' + (tip ? tip.textContent : '(无)'));
+      if (!tip || tip.textContent.indexOf('加载失败') < 0) problems.push('语音/视频懒加载没有走错误提示分支');
+    } else {
+      problems.push('消息里找不到语音/视频气泡');
+    }
+
+    // 文件卡片点击：未配置云盘时应提示打开失败，而不是静默
+    const cardEl = env.document.querySelectorAll('.zfile-card')[0];
+    if (cardEl) {
+      cardEl.dispatch('click');
+      await new Promise(r => setTimeout(r, 50));
+      const t = (env.byId.get('toast') || {}).textContent || '';
+      notes.push('chat.html 文件卡片点击提示: ' + t);
+      if (t.indexOf('打开失败') < 0) problems.push('文件卡片点击没有给出失败提示');
+    } else {
+      problems.push('消息里找不到文件卡片');
+    }
     const view = env.byId.get('chatView');
     notes.push('chat.html 聊天页已滑入: ' + view.classList.contains('open'));
     notes.push('chat.html 标题: ' + (env.byId.get('chatTitle') || {}).textContent);
@@ -598,29 +696,38 @@ async function testChatPage() {
   notes.push('chat.html 设置页昵称回填: ' + (env.byId.get('stNickname') || {}).value);
   if (!settingsView.classList.contains('open')) problems.push('设置页未能打开');
 
+  // 设置页「文件服务」：未配置状态 + 空账号密码时的提示
+  notes.push('chat.html 文件服务状态: ' + (env.byId.get('drvState') || {}).textContent);
+  if ((env.byId.get('drvState') || {}).textContent !== '未配置') problems.push('文件服务初始状态不是「未配置」');
+  const driveSave = env.byId.get('btnDriveSave');
+  if (driveSave) driveSave.dispatch('click');
+  await new Promise(r => setTimeout(r, 30));
+  const toastText = (env.byId.get('toast') || {}).textContent || '';
+  notes.push('chat.html 文件服务空表单提示: ' + toastText);
+  if (!toastText.includes('请填写云盘账号和密码')) problems.push('文件服务保存时没有校验空账号密码');
+
   notes.push('chat.html 数据请求日志:');
   env.log.filter(l => /select|insert|upsert|delete|rpc/.test(l)).slice(0, 12).forEach(l => notes.push('   ' + l));
 }
 
 async function testHomePage() {
-  const env = await runPage('index.html', 'https://example.com/phone/index.html', {
-    localStorage: {
-      chat_settings: JSON.stringify({ theme: 'dark', showBadge: true }),
-      chat_conversations: JSON.stringify([
-        { id: 'chan-group-1', name: '周末出游群', type: 'group', last_time: new Date().toISOString(), unread: 2 },
-        { id: '11111111-1111-1111-1111-111111111111', name: '公共聊天', type: 'public', last_time: new Date().toISOString(), unread: 0 },
-      ]),
-    },
+  // 首页（v1.0.0 起）只做跳转：有登录态 → chat.html（带原查询串），没有 → login.html
+  const guest = await runPage('index.html', 'https://example.com/phone/index.html', {
+    cookie: '',
+    sessionStorage: {},
   });
-  const app = env.byId.get('app');
-  notes.push('index.html 主界面可见: ' + (app && app.style.display === 'flex'));
-  const recent = env.byId.get('recentList');
-  const html = recent ? recent.innerHTML : '';
-  notes.push('index.html 最近会话渲染: ' + (html.includes('周末出游群') && html.includes('公共聊天')));
-  notes.push('index.html 未读徽标: ' + html.includes('badge-inline'));
-  notes.push('index.html 深色模式生效: ' + (env.document.documentElement.attributes['data-theme'] === 'dark'));
-  if (!html.includes('周末出游群')) problems.push('首页最近会话未渲染');
-  if (env.document.documentElement.attributes['data-theme'] !== 'dark') problems.push('首页深色模式未生效');
+  const guestLog = guest.log.join('\n');
+  const guestJump = guestLog.includes('location.replace login.html');
+  notes.push('index.html 未登录跳转 login.html: ' + guestJump);
+  notes.push('index.html 未登录提示: ' + (guest.byId.get('tip') || {}).textContent);
+  if (!guestJump) problems.push('首页未登录时没有跳转 login.html');
+
+  const logged = await runPage('index.html', 'https://example.com/phone/index.html?focus=settings', {});
+  const loggedLog = logged.log.join('\n');
+  const loggedJump = loggedLog.includes('location.replace chat.html?focus=settings');
+  notes.push('index.html 已登录跳转 chat.html（保留查询串）: ' + loggedJump);
+  notes.push('index.html 已登录提示: ' + (logged.byId.get('tip') || {}).textContent);
+  if (!loggedJump) problems.push('首页登录后没有跳转 chat.html');
 }
 
 async function testLoginPage() {
