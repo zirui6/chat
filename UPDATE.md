@@ -52,3 +52,13 @@
 
 - `node tests/drive-selftest.mjs`：36 项全部通过（命名规则、信封编解码、直传、分片、错误分支）。
 - `node tests/dom-check.mjs`：页面 id 与脚本引用一一对应，设置页签与面板齐全。
+
+---
+
+## 追加：微信实时推送（公众号「梓睿」）
+
+- **设置 → 消息通知 → 微信实时推送**：打开后，别的会话来新消息时会把概要推到你的微信。
+- 触发条件：不是你发的、不是你正在看的会话、没开免打扰；4 秒内最多一条，避免刷屏。
+- 账号需要先在微信里打开「梓睿」公众号完成绑定；没绑定时点「发送测试」会直接提示原因。
+- 推送由 `https://wx.ziruicloud.de5.net/api/wx/push` 转发，`appsecret` 只存在 Worker，客户端拿不到。
+- 完整协议见仓库根目录 `docs/WECHAT_PUSH.md`（本地：`chatflow/docs/WECHAT_PUSH.md`）。
